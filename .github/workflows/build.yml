@@ -32,12 +32,13 @@ jobs:
       run: chmod +x gradlew
 
     - name: Build
-      if: github.event_name != 'pull_request'
       run: |
         export VERSION=""
         if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             export VERSION=${GITHUB_REF#refs/tags/}
             echo "Publishing release $VERSION"
+        elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            export VERSION=0.0.0
         else
             echo "Publishing snapshot"
         fi
