@@ -32,9 +32,17 @@
 package org.ngengine.lnurl;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 import org.ngengine.bech32.Bech32DecodingException;
 import org.ngengine.bech32.Bech32EncodingException;
@@ -54,17 +62,56 @@ public class TestLnAddress {
 
     @Test
     public void getInvoice() throws Exception {
-        LnAddress lnAddressObj = new LnAddress("unit@lntest.rblb.it");
-        LnUrlPay service = (LnUrlPay) lnAddressObj.getService().await();
-        assertEquals(service.canSend(1000), true);
-        LnUrlPayerData payerData = new LnUrlPayerData();
-        payerData.setName("Test Payer");
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            AtomicReference<URI> request = new AtomicReference<>();
+            server.createContext(
+                "/.well-known/lnurlp/unit",
+                exchange ->
+                    respond(
+                        exchange,
+                        "{\"tag\":\"payRequest\",\"minSendable\":1000,\"maxSendable\":10000," +
+                        "\"commentAllowed\":32,\"callback\":\"" +
+                        base +
+                        "/callback\",\"metadata\":\"[[\\\"text/plain\\\",\\\"Fixture\\\"]]\"}"
+                    )
+            );
+            server.createContext(
+                "/callback",
+                exchange -> {
+                    request.set(exchange.getRequestURI());
+                    respond(exchange, "{\"pr\":\"lnbc1fixture\"}");
+                }
+            );
+            server.start();
 
-        URI callback = service.getCallback(1000, "test payment", payerData);
-        System.out.println("Callback URL: " + callback);
-        assertEquals(callback.toString().contains("Test+Payer"), true);
+            Duration timeout = Duration.ofSeconds(8);
+            LnUrl url = new LnUrl(URI.create(base + "/.well-known/lnurlp/unit"));
+            LnUrlPay service = url.<LnUrlPay>getService(timeout).await();
+            assertTrue(service.canSend(1000));
+            LnUrlPayerData payerData = new LnUrlPayerData();
+            payerData.setName("Test Payer");
 
-        LnUrlPaymentResponse resp = service.fetchInvoice(1000, "test payment", payerData).await();
-        assertEquals(resp.getPr().startsWith("lnbc"), true);
+            URI callback = service.getCallback(1000, "test payment", payerData);
+            assertTrue(callback.getRawQuery().contains("Test+Payer"));
+            assertTrue(callback.getRawQuery().contains("comment=test+payment"));
+            LnUrlPaymentResponse response = service.fetchInvoice(1000, "test payment", payerData, timeout, null).await();
+            assertEquals("lnbc1fixture", response.getPr());
+            assertEquals(callback.getRawQuery(), request.get().getRawQuery());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void respond(HttpExchange exchange, String json) throws IOException {
+        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+        try {
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+        } finally {
+            exchange.close();
+        }
     }
 }

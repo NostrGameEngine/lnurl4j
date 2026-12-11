@@ -61,6 +61,10 @@ repositories {
     }
 }
 
+tasks.withType(Test).configureEach {
+    systemProperty 'nge-platforms.allowLoopbackInURIs', 'true'
+}
+
 dependencies {
     def isSnapshot = project.version.endsWith('-SNAPSHOT')
 
